@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-ipa:
     name: Test & Build DotsBridge iOS IPA
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - name: Checkout

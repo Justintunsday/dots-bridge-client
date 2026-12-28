@@ -24,6 +24,9 @@ dev = ["pytest>=8", "pytest-asyncio>=1", "pyinstaller>=6"]
 dots-bridge-desktop = "dots_bridge_desktop.main:main"
 dots-bridge-companion = "dots_bridge_desktop.companion_api:main"
 
+[tool.hatch.metadata]
+allow-direct-references = true
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/dots_bridge_desktop"]
 
