@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dots-bridge-desktop"
+version = "0.1.0"
+description = "Standalone desktop client and companion bridge controller for uezo/dots-bridge."
+readme = "../README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "dots-bridge @ git+https://github.com/uezo/dots-bridge.git",
+  "httpx>=0.28,<1",
+  "starlette>=1.0.1,<2",
+  "uvicorn>=0.35,<1",
+  "websockets>=15,<18",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=1", "pyinstaller>=6"]
+
+[project.scripts]
+dots-bridge-desktop = "dots_bridge_desktop.main:main"
+dots-bridge-companion = "dots_bridge_desktop.companion_api:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dots_bridge_desktop"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

@@ -1,0 +1,64 @@
+name: Build Windows Desktop Client
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Test & Build Windows 11 Client
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./desktop[dev]"
+
+      - name: Run Integration Tests
+        run: |
+          pytest -v desktop/tests/test_end_to_end_bridge.py
+
+      - name: Build Windows Executable
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name DotsBridge-Windows `
+            --collect-all dots_bridge `
+            --collect-all fastmcp `
+            --collect-all mcp `
+            desktop/src/dots_bridge_desktop/main.py
+          dir dist
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DotsBridge-Windows-EXE
+          path: dist/DotsBridge-Windows.exe
+          if-no-files-found: error
+
+      - name: Attach Windows EXE to GitHub Release (main)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $TAG = "latest-ipa"
+          gh release view $TAG 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $TAG dist/DotsBridge-Windows.exe --clobber
+          } else {
+            gh release create $TAG dist/DotsBridge-Windows.exe `
+              --title "Dots Bridge Client (Latest Build)" `
+              --notes "自动构建产物：包含 iOS IPA 与 Windows 11 桌面客户端。"
+          }
