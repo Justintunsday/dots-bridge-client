@@ -35,9 +35,14 @@ jobs:
       - name: Build Windows Executable
         run: |
           pyinstaller --noconfirm --onefile --windowed --name DotsBridge-Windows `
+            --paths desktop/src `
             --collect-all dots_bridge `
-            --collect-all fastmcp `
-            --collect-all mcp `
+            --collect-data fastmcp `
+            --collect-data mcp `
+            --exclude-module mcp.cli `
+            --hidden-import dots_bridge.cli `
+            --hidden-import dots_bridge.app `
+            --hidden-import dots_bridge.connectors.openai `
             desktop/src/dots_bridge_desktop/main.py
           dir dist
 
