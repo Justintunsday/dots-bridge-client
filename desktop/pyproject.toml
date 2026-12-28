@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "dots-bridge-desktop"
 version = "0.1.0"
 description = "Standalone desktop client and companion bridge controller for uezo/dots-bridge."
-readme = "../README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
