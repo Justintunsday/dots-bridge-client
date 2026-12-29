@@ -3,93 +3,57 @@ import UIKit
 
 struct ChatView: View {
     @ObservedObject var viewModel: DotsBridgeViewModel
+    @Binding var selected: BridgeTab
     @State private var showClearAlert = false
-    @State private var copiedToast: String? = nil
+    @State private var searching = false
+    @State private var destination: String?
+    @State private var detailID: String?
+    @State private var toast: String?
+    @State private var expanded = false
+    @State private var inputFrame = CGRect.zero
+    @State private var sendOrigin = CGRect.zero
+    @FocusState private var composing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("bridge.palette") private var palette = BridgePalette.lagoon
+    @AppStorage("bridge.motion") private var motion = SendMotion.spring
+
+    private var hasText: Bool {
+        !viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var stopped: Bool { viewModel.receiverState == .disconnected }
+    private var transition: Animation? { reduced || motion == .fade ? nil : motion.vertical }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                statusHeader
-                Divider()
-                messageList
-                Divider()
-                composerBar
+                if expanded {
+                    connectionPanel.transition(reduced ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
+                ZStack {
+                    ChatWallpaper()
+                    ChatTimeline(viewModel: viewModel, destination: $destination, sendOrigin: sendOrigin,
+                                 details: { detailID = $0 }, copy: { copy($0) })
+                    if viewModel.messages.isEmpty {
+                        welcome
+                    }
+                }
+                composer
             }
-            .navigationTitle("Dots 对话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Menu {
-                        ForEach(TransportMode.allCases) { mode in
-                            Button {
-                                viewModel.switchTransportMode(mode)
-                            } label: {
-                                if viewModel.config.transportMode == mode {
-                                    Label(mode.displayName, systemImage: "checkmark")
-                                } else {
-                                    Text(mode.displayName)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.triangle.branch")
-                            Text(viewModel.config.transportMode.shortName)
-                                .font(.caption.weight(.semibold))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.12))
-                        .clipShape(Capsule())
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Menu {
-                        Button {
-                            if viewModel.receiverState == .disconnected {
-                                viewModel.startReceiver()
-                            } else {
-                                viewModel.stopReceiver()
-                            }
-                        } label: {
-                            Label(
-                                viewModel.receiverState == .disconnected ? "启动接收器" : "停止接收器",
-                                systemImage: viewModel.receiverState == .disconnected ? "play.circle" : "stop.circle"
-                            )
-                        }
-                        Button {
-                            Task { await viewModel.refreshStatus() }
-                        } label: {
-                            Label("刷新连接与订阅状态", systemImage: "arrow.clockwise")
-                        }
-                        Button {
-                            UIPasteboard.general.string = viewModel.exportChatHistory()
-                            showToast("已复制聊天记录")
-                        } label: {
-                            Label("复制聊天记录", systemImage: "doc.on.doc")
-                        }
-                        Divider()
-                        Button(role: .destructive) {
-                            showClearAlert = true
-                        } label: {
-                            Label("清空本地记录", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
+                ToolbarItem(placement: .navigationBarLeading) { modeMenu }
+                ToolbarItem(placement: .principal) { title }
+                ToolbarItem(placement: .navigationBarTrailing) { actions }
             }
             .overlay(alignment: .top) {
-                if let toast = copiedToast {
-                    Text(toast)
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .shadow(radius: 2)
-                        .padding(.top, 8)
-                }
+                if let toast { BridgeToast(text: toast) }
+            }
+            .animation(.easeOut(duration: 0.2), value: toast)
+            .task(id: toast) {
+                guard toast != nil else { return }
+                do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                toast = nil
             }
             .alert("清空本地聊天记录", isPresented: $showClearAlert) {
                 Button("取消", role: .cancel) {}
@@ -100,354 +64,233 @@ struct ChatView: View {
                     viewModel.clearChatHistory(resetDedup: true)
                 }
             } message: {
-                Text("清空仅影响本设备显示，不会删除 Bridge 服务端 SQLite 数据。")
+                Text("仅影响本设备，不会删除 Bridge 服务端数据。重置去重缓存后可能再次收到历史消息。")
+            }
+            .sheet(isPresented: $searching) {
+                MessageSearch(viewModel: viewModel) { id in
+                    searching = false
+                    destination = id
+                }
+            }
+            .sheet(isPresented: Binding(get: { detailID != nil }, set: { if !$0 { detailID = nil } })) {
+                if let entry = viewModel.messages.first(where: { $0.id == detailID }) {
+                    MessageDetails(entry: entry) { id in
+                        Task { await viewModel.resumeCheckRequest(requestId: id) }
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                }
+            }
+            .onChange(of: selected) { tab in
+                if tab != .chat { composing = false }
             }
         }
     }
 
-    private var statusHeader: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(statusDotColor)
-                .frame(width: 9, height: 9)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(viewModel.receiverState.displayText)
-                        .font(.caption.weight(.semibold))
-                    Text("·")
-                        .foregroundColor(.secondary)
-                    Text("订阅 \(viewModel.subscriptions.count)")
-                        .font(.caption)
-                        .foregroundColor(viewModel.subscriptions.isEmpty ? .orange : .green)
-                    if viewModel.currentCursor > 0 {
-                        Text("· 游标 #\(viewModel.currentCursor)")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+    private var title: some View {
+        Button {
+            withAnimation(transition) { expanded.toggle() }
+        } label: {
+            HStack(spacing: 7) {
+                DotAvatar(size: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text("Dot").font(.headline)
+                        Image(systemName: "chevron.down").font(.caption2.bold())
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    HStack(spacing: 4) {
+                        Circle().fill(viewModel.receiverState.color).frame(width: 7, height: 7)
+                        Text(viewModel.receiverState.shortTitle).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text("频道: \(viewModel.config.channel)  |  消费者: \(viewModel.config.consumerId)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
             }
+            .lineLimit(1)
+            .foregroundStyle(.primary)
+        }
+        .buttonStyle(BridgePress())
+        .accessibilityHint("展开或收起连接信息")
+    }
 
-            Spacer()
+    private var connectionPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(viewModel.receiverState.displayText, systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(stopped ? "连接" : "断开", action: toggleReceiver)
+                    .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+            }
+            Text("频道 \(viewModel.config.channel) · 订阅 \(viewModel.subscriptions.count)")
+            Text("\(viewModel.config.consumerId) · 游标 #\(viewModel.currentCursor)").monospaced()
+            Button("查看服务与订阅") { selected = .services }.font(.subheadline)
+        }
+        .font(.caption).padding(.horizontal).padding(.vertical, 10)
+        .background(.regularMaterial)
+    }
 
-            Button {
-                if viewModel.receiverState == .disconnected {
-                    viewModel.startReceiver()
+    private var modeMenu: some View {
+        Menu {
+            Picker("通信模式", selection: Binding(get: { viewModel.config.transportMode },
+                                              set: { viewModel.switchTransportMode($0) })) {
+                ForEach(TransportMode.allCases) { Text($0.displayName).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(viewModel.config.transportMode.shortName).font(.subheadline.weight(.medium))
+                Image(systemName: "chevron.down").font(.caption2.bold())
+            }
+        }
+        .accessibilityLabel("通信模式，\(viewModel.config.transportMode.displayName)")
+    }
+
+    private var actions: some View {
+        Menu {
+            Button { searching = true } label: { Label("搜索消息", systemImage: "magnifyingglass") }
+            Button(action: toggleReceiver) {
+                Label(stopped ? "启动接收器" : "停止接收器", systemImage: stopped ? "play.circle" : "stop.circle")
+            }
+            Button { Task { await viewModel.refreshStatus() } } label: {
+                Label("刷新连接与订阅状态", systemImage: "arrow.clockwise")
+            }
+            Button { copy(viewModel.exportChatHistory()) } label: {
+                Label("复制聊天记录", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button(role: .destructive) { showClearAlert = true } label: {
+                Label("清空本地记录", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").accessibilityLabel("对话操作")
+        }
+    }
+
+    private var welcome: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 12) {
+                DotAvatar(size: 74).shadow(color: palette.ink.opacity(0.22), radius: 12, y: 6)
+                Text("Dots Bridge").font(.title2.bold())
+                if viewModel.apiKey.isEmpty {
+                    Text("填写 Bridge 地址和 API Key，\n连接已授权的 Dot。")
+                    Button("配置连接") { selected = .settings }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 } else {
-                    viewModel.stopReceiver()
+                    Text("在「服务」中确认频道订阅后，\n就可以向 Dot 发送消息。")
+                    Button("查看服务与订阅") { selected = .services }
+                        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 }
+            }
+            .multilineTextAlignment(.center).font(.subheadline)
+            .padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26))
+            Button(viewModel.apiKey.isEmpty ? "配置连接" : "查看服务与订阅") {
+                selected = viewModel.apiKey.isEmpty ? .settings : .services
+            }
+            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        }
+        .padding()
+    }
+
+    private var composer: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            Button {
+                if composing { composing = false } else { searching = true }
             } label: {
-                Text(viewModel.receiverState == .disconnected ? "连接" : "断开")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(viewModel.receiverState == .disconnected ? Color.accentColor : Color.secondary.opacity(0.18))
-                    .foregroundColor(viewModel.receiverState == .disconnected ? .white : .primary)
-                    .clipShape(Capsule())
+                Image(systemName: composing ? "keyboard.chevron.compact.down" : "magnifyingglass")
+                    .font(.title3).frame(width: 44, height: 44)
             }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color(UIColor.secondarySystemBackground))
-    }
-
-    private var statusDotColor: Color {
-        switch viewModel.receiverState {
-        case .connected: return .green
-        case .connecting, .reconnecting: return .orange
-        case .error: return .red
-        case .disconnected: return viewModel.bridgeHealthy == true ? .blue : .gray
-        }
-    }
-
-    private var messageList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                if viewModel.messages.isEmpty {
-                    emptyStateView
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(viewModel.messages) { entry in
-                            ChatBubbleRow(
-                                entry: entry,
-                                onResumeCheck: { reqId in
-                                    Task { await viewModel.resumeCheckRequest(requestId: reqId) }
-                                },
-                                onCopy: { text in
-                                    UIPasteboard.general.string = text
-                                    showToast("已复制到剪贴板")
-                                }
-                            )
-                            .id(entry.id)
-                        }
+            .accessibilityLabel(composing ? "收起键盘" : "搜索消息")
+            TextField("发消息给 Dot", text: $viewModel.inputText, axis: .vertical)
+                .lineLimit(1...6)
+                .focused($composing)
+                .background {
+                    GeometryReader { field in
+                        Color.clear.preference(key: ComposerFrame.self, value: field.frame(in: .global))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
                 }
-            }
-            .onChange(of: viewModel.messages.count) { _ in
-                if let last = viewModel.messages.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
-            }
-        }
-    }
-
-    private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Spacer(minLength: 48)
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-                .font(.system(size: 42))
-                .foregroundColor(.accentColor)
-            Text("Dots Bridge 独立客户端")
-                .font(.headline)
-            Text("直接通过 dots-bridge 与已授权的 OpenAI Dot 双向通信，不依赖 ChatGPT 网页或 WebView。")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Label("先在「配置」页填入 Bridge 地址与 API Key", systemImage: "1.circle")
-                Label("在「服务与订阅」页确认 Dot 已完成 OAuth 与事件订阅", systemImage: "2.circle")
-                Label("发送消息后将区分「已入队/Webhook接收」与「Dot 真实回复」", systemImage: "3.circle")
-            }
-            .font(.caption)
-            .foregroundColor(.secondary)
-            .padding(14)
-            .background(Color(UIColor.secondarySystemBackground))
-            .cornerRadius(12)
-            .padding(.horizontal, 20)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var composerBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("向 Dot 发送消息（支持等待期间继续发新消息）", text: $viewModel.inputText, axis: .vertical)
-                .lineLimit(1...5)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color(UIColor.secondarySystemBackground))
-                .cornerRadius(18)
+                .onPreferenceChange(ComposerFrame.self) { inputFrame = $0 }
+                .padding(.horizontal, 15).padding(.vertical, 10)
+                .frame(minHeight: 44)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(palette.tint.opacity(composing ? 0.55 : 0.14)))
+                .animation(.easeOut(duration: 0.16), value: composing)
 
             Button {
+                if viewModel.apiKey.isEmpty { selected = .settings; return }
+                sendOrigin = inputFrame
                 Task { await viewModel.sendCurrentInput() }
             } label: {
-                if viewModel.isSending {
-                    ProgressView()
-                        .frame(width: 34, height: 34)
-                } else {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 32))
+                ZStack {
+                    Circle().fill(palette.gradient)
+                    if viewModel.isSending {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "arrow.up").font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .rotationEffect(.degrees(hasText || reduced || motion == .fade ? 0 : 40))
+                    }
                 }
+                .frame(width: 40, height: 40)
+                .opacity(hasText || viewModel.isSending ? 1 : 0.46)
+                .scaleEffect(hasText || reduced || motion == .fade ? 1 : 0.85)
+                .frame(width: 44, height: 44)
+                .animation(transition, value: hasText)
             }
-            .disabled(viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isSending)
+            .disabled(!hasText || viewModel.isSending)
+            .accessibilityLabel(viewModel.apiKey.isEmpty ? "配置连接后发送" : "发送消息")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(UIColor.systemBackground))
+        .buttonStyle(BridgePress())
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(.bar)
     }
 
-    private func showToast(_ text: String) {
-        copiedToast = text
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if copiedToast == text {
-                copiedToast = nil
+    private func toggleReceiver() {
+        if stopped {
+            if viewModel.apiKey.isEmpty { selected = .settings } else { viewModel.startReceiver() }
+        } else {
+            viewModel.stopReceiver()
+        }
+    }
+
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        toast = "已复制到剪贴板"
+    }
+}
+
+private struct MessageSearch: View {
+    @ObservedObject var viewModel: DotsBridgeViewModel
+    let select: (String) -> Void
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let results = viewModel.messages.reversed().filter { $0.matches(query) }
+        NavigationStack {
+            List(results) { entry in
+                Button { select(entry.id) } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Label(entry.role.title, systemImage: entry.role.icon)
+                            Spacer()
+                            Text(entry.timestamp.formatted(date: .numeric, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }.font(.caption)
+                        Text(entry.text).foregroundStyle(.primary).lineLimit(3)
+                    }
+                }
             }
+            .overlay {
+                if results.isEmpty { Text("没有匹配的消息").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("搜索消息").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "内容、请求 ID 或消息 ID")
+            .toolbar { Button("取消") { dismiss() } }
         }
     }
 }
 
-private struct ChatBubbleRow: View {
-    let entry: ChatEntry
-    let onResumeCheck: (String) -> Void
-    let onCopy: (String) -> Void
-
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f
-    }()
-
-    var body: some View {
-        HStack {
-            if entry.role == .user { Spacer(minLength: 36) }
-
-            VStack(alignment: entry.role == .user ? .trailing : .leading, spacing: 5) {
-                headerBadge
-
-                Text(entry.text)
-                    .font(.body)
-                    .foregroundColor(entry.role == .user ? .white : .primary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(bubbleBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .stroke(bubbleBorderColor, lineWidth: entry.role == .progress || entry.role == .push || entry.role == .cancel ? 1 : 0)
-                    )
-                    .cornerRadius(14)
-                    .contextMenu {
-                        Button {
-                            onCopy(entry.text)
-                        } label: {
-                            Label("复制内容", systemImage: "doc.on.doc")
-                        }
-                        if let reqId = entry.requestId {
-                            Button {
-                                onCopy(reqId)
-                            } label: {
-                                Label("复制 request_id", systemImage: "number")
-                            }
-                        }
-                    }
-
-                metadataFooter
-            }
-
-            if entry.role != .user { Spacer(minLength: 36) }
-        }
-    }
-
-    @ViewBuilder
-    private var headerBadge: some View {
-        HStack(spacing: 6) {
-            switch entry.role {
-            case .user:
-                Text("我")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-            case .progress:
-                Label("任务进度 (progress)", systemImage: "hourglass")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.orange)
-            case .reply:
-                Label("Dot 最终回复 (reply)", systemImage: "checkmark.bubble.fill")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.green)
-            case .push:
-                Label("Dot 主动推送 (push)", systemImage: "bell.badge.fill")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.purple)
-            case .cancel:
-                Label("请求取消 (cancel)", systemImage: "xmark.octagon.fill")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.red)
-            case .system:
-                Label("系统提示", systemImage: "info.circle")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-            }
-
-            Text(Self.timeFormatter.string(from: entry.timestamp))
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-    }
-
-    private var bubbleBackground: Color {
-        switch entry.role {
-        case .user: return .accentColor
-        case .progress: return Color.orange.opacity(0.10)
-        case .reply: return Color(UIColor.secondarySystemBackground)
-        case .push: return Color.purple.opacity(0.10)
-        case .cancel: return Color.red.opacity(0.08)
-        case .system: return Color.gray.opacity(0.12)
-        }
-    }
-
-    private var bubbleBorderColor: Color {
-        switch entry.role {
-        case .progress: return Color.orange.opacity(0.35)
-        case .push: return Color.purple.opacity(0.35)
-        case .cancel: return Color.red.opacity(0.35)
-        default: return .clear
-        }
-    }
-
-    @ViewBuilder
-    private var metadataFooter: some View {
-        VStack(alignment: entry.role == .user ? .trailing : .leading, spacing: 3) {
-            if entry.role == .user {
-                HStack(spacing: 6) {
-                    if let delivery = entry.deliveryStatus {
-                        Text(delivery.displayName)
-                            .font(.system(size: 10, weight: .medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(deliveryColor(delivery).opacity(0.14))
-                            .foregroundColor(deliveryColor(delivery))
-                            .clipShape(Capsule())
-                    }
-                    if let reply = entry.replyStatus {
-                        Text(reply.displayName)
-                            .font(.system(size: 10, weight: .medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(replyColor(reply).opacity(0.14))
-                            .foregroundColor(replyColor(reply))
-                            .clipShape(Capsule())
-                    }
-                }
-                if let err = entry.deliveryError, !err.isEmpty {
-                    Text("错误: \(err)")
-                        .font(.caption2)
-                        .foregroundColor(.red)
-                }
-                if let reqId = entry.requestId, entry.replyStatus == .timedOutClient || entry.replyStatus == .pending {
-                    Button {
-                        onResumeCheck(reqId)
-                    } label: {
-                        Label("查询最新状态 (\(String(reqId.prefix(12)))...)", systemImage: "arrow.clockwise")
-                            .font(.caption2)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                if let reqId = entry.requestId {
-                    Text("req: \(String(reqId.prefix(16)))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-                if let seq = entry.sequence {
-                    Text("seq: #\(seq)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-                if entry.acked == true {
-                    Text("ACK")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(.green)
-                }
-            }
-        }
-    }
-
-    private func deliveryColor(_ status: DeliveryStatus) -> Color {
-        switch status {
-        case .accepted: return .blue
-        case .queued, .delivering: return .orange
-        case .failed, .cancelled: return .red
-        case .unknown: return .secondary
-        }
-    }
-
-    private func replyColor(_ status: ReplyStatus) -> Color {
-        switch status {
-        case .replied: return .green
-        case .pending: return .orange
-        case .timedOutClient: return .purple
-        case .expired, .cancelled: return .red
-        case .unknown: return .secondary
-        }
-    }
+private struct ComposerFrame: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
