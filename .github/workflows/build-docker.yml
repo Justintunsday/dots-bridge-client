@@ -1,0 +1,53 @@
+name: Verify Cloud Docker Image
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "deploy/**"
+      - "desktop/tests/test_deploy_server.py"
+      - ".github/workflows/build-docker.yml"
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "desktop/tests/test_deploy_server.py"
+      - ".github/workflows/build-docker.yml"
+  workflow_dispatch:
+
+jobs:
+  docker-smoke-test:
+    name: Build & Smoke-Test Cloud Container
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: docker build -f deploy/Dockerfile -t dots-bridge-cloud:ci .
+
+      - name: Smoke-Test Single-Port Health & OpenAI Endpoint
+        run: |
+          set -euo pipefail
+          OWNER_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          STORAGE_KEY="$(docker run --rm --entrypoint python dots-bridge-cloud:ci -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          docker run -d --rm --name dots-ci-test \
+            -e PORT=8765 \
+            -e PUBLIC_BASE_URL=https://dots-ci.example.com \
+            -e DOTS_BRIDGE_OWNER_KEY="$OWNER_KEY" \
+            -e DOTS_BRIDGE_API_KEY="$API_KEY" \
+            -e DOTS_BRIDGE_STORAGE_KEY="$STORAGE_KEY" \
+            -p 127.0.0.1:8765:8765 \
+            dots-bridge-cloud:ci
+          trap 'docker stop dots-ci-test || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8765/health; then
+              echo ""
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8765/health | grep -q '"ok"'
+          curl -sf -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8765/v1/models | grep -q '"dots"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/api/subscriptions)" = "401"

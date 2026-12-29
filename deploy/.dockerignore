@@ -1,0 +1,15 @@
+.git
+.github
+ios
+desktop
+docs
+data
+logs
+*.sqlite3*
+bridge.toml
+.env
+.env.*
+__pycache__
+*.pyc
+.pytest_cache
+.venv

@@ -1,0 +1,10 @@
+# Replace dots.example.com with your own domain pointing (DNS A/AAAA) to this VPS.
+# Copy to deploy/Caddyfile and run: docker compose --profile caddy up -d
+# Caddy automatically issues and renews TLS certificates on port 443.
+
+dots.example.com {
+    reverse_proxy dots-bridge:8765 {
+        # Preserve streaming SSE and WebSocket connections without buffering.
+        flush_interval -1
+    }
+}

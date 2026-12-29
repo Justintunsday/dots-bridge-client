@@ -1,0 +1,18 @@
+# .dockerignore at repository root for platforms that build from repo root
+.git
+.github
+ios
+desktop
+docs
+data
+logs
+*.sqlite3*
+bridge.toml
+.env
+.env.*
+deploy/Caddyfile
+deploy/data
+__pycache__
+*.pyc
+.pytest_cache
+.venv

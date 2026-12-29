@@ -1,0 +1,15 @@
+# Railway deployment config.
+# In Railway: New Project -> Deploy from GitHub repo -> Justintunsday/dots-bridge-client
+# Add a Volume mounted at `/data`, set DOTS_BRIDGE_OWNER_KEY / DOTS_BRIDGE_API_KEY /
+# DOTS_BRIDGE_STORAGE_KEY, and optionally attach your custom domain (set PUBLIC_BASE_URL).
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+numReplicas = 1

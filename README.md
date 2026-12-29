@@ -39,6 +39,7 @@
 ## 快速开始
 
 详见：
+- [云端部署指南（免电脑 + 支持国内直连自定义域名）](docs/CLOUD_DEPLOY.md)
 - [安装与使用指南](docs/INSTALL_AND_USAGE.md)
 - [通信验证与测试报告](docs/TEST_REPORT.md)
 

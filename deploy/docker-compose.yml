@@ -1,0 +1,47 @@
+services:
+  dots-bridge:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: dots-bridge
+    restart: unless-stopped
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set PUBLIC_BASE_URL to your HTTPS origin, e.g. https://dots.example.com}
+      REDIRECT_URI: ${REDIRECT_URI:-}
+      CLIENT_ID: ${CLIENT_ID:-dots-bridge}
+      OWNER_USER_ID: ${OWNER_USER_ID:-owner}
+      DOTS_BRIDGE_OWNER_KEY: ${DOTS_BRIDGE_OWNER_KEY:-}
+      DOTS_BRIDGE_API_KEY: ${DOTS_BRIDGE_API_KEY:-}
+      DOTS_BRIDGE_STORAGE_KEY: ${DOTS_BRIDGE_STORAGE_KEY:-}
+      DATA_DIR: /data
+      PORT: "8765"
+      CHANNEL: ${CHANNEL:-default}
+      ENABLE_OPENAI_CONNECTOR: ${ENABLE_OPENAI_CONNECTOR:-true}
+      SUBSCRIPTION_TTL_SECONDS: ${SUBSCRIPTION_TTL_SECONDS:-86400}
+      REPLY_TIMEOUT_SECONDS: ${REPLY_TIMEOUT_SECONDS:-3600}
+      CONNECTOR_REPLY_TIMEOUT: ${CONNECTOR_REPLY_TIMEOUT:-600}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data:/data
+
+  # Optional automatic HTTPS reverse proxy for custom domains (VPS deployment).
+  # Start with: docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: dots-bridge-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - dots-bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

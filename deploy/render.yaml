@@ -1,0 +1,39 @@
+# Render Blueprint (recommended overseas region: singapore or oregon)
+# Connect this GitHub repository in Render -> Blueprints to deploy in one click.
+# After adding a custom domain in Render, update PUBLIC_BASE_URL to https://your-domain.com.
+
+services:
+  - type: web
+    name: dots-bridge
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    region: singapore
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /health
+    disk:
+      name: dots-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /data
+      - key: PORT
+        value: "8765"
+      - key: DOTS_BRIDGE_HOST
+        value: 0.0.0.0
+      - key: ENABLE_OPENAI_CONNECTOR
+        value: "true"
+      - key: CHANNEL
+        value: default
+      - key: REDIRECT_URI
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
+      - key: DOTS_BRIDGE_OWNER_KEY
+        sync: false
+      - key: DOTS_BRIDGE_API_KEY
+        sync: false
+      - key: DOTS_BRIDGE_STORAGE_KEY
+        sync: false
