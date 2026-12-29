@@ -25,6 +25,9 @@ dist/
 build/
 .pytest_cache/
 .ruff_cache/
+cloud_run/vendor/
+cloud_run/dots_bridge/
+.firebaserc
 
 # Xcode / iOS
 ios/DotsBridge.xcodeproj/

@@ -1,0 +1,34 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// This Firestore Enterprise database (dots-bridge-db) is accessed exclusively by the
+// trusted Cloud Run Python backend via its service account (IAM), which bypasses Rules.
+// Collections (all server-only; contain OAuth token digests, Fernet-encrypted webhook
+// destinations, runtime bridge keys, messages, receipts, and consumer cursors):
+//   - dots_bridge_config/{docId}
+//   - bridge_meta/{docId}
+//   - subscriptions/{subscriptionId}
+//   - messages/{requestId}
+//   - received_messages/{sequenceId}
+//   - received_consumers/{consumerId}
+//   - message_idempotency/{keyHash}
+//   - push_idempotency/{keyHash}
+//   - progress_idempotency/{keyHash}
+//   - oauth_pending/{requestHash}
+//   - oauth_codes/{codeHash}
+//   - oauth_grants/{grantId}
+//   - oauth_retired_refresh/{tokenHash}
+//
+// Access Matrix:
+//   - All client SDK principals (unauthenticated or authenticated browsers/apps):
+//     get, list, create, update, delete -> DENIED.
+//   - Trusted Cloud Run backend service account (google-cloud-firestore Admin client):
+//     Full server-side access via GCP IAM (bypasses Firestore Security Rules).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
