@@ -56,8 +56,10 @@ dots-bridge connector openai
    - 填写 **Bridge HTTP URL**（如 `https://YOUR-DOMAIN.ngrok.app` 或局域网 `http://192.168.x.x:8765`）
    - 如需测试 OpenAI 兼容接口，填写 **OpenAI Connector URL**（如 `http://192.168.x.x:8766`）
    - 填入 `bridge.toml` 中的 `api_key`（将安全保存于 iOS Keychain）
-   - 点击 **保存配置** -> 点击 **运行连接与订阅自检**
-4. 切换到 **对话** 标签，点击右上角「连接」启动接收器，即可关闭 ChatGPT 界面，直接在独立客户端中与 Dot 双向对话。
+   - 点击右上角 **保存**，或在页面底部点击 **保存并运行连接自检**
+4. 切换到 **对话** 标签，点顶部 Dot 头像后选择「连接」，或在右上角菜单选择「启动接收器」，即可关闭 ChatGPT 界面，直接在独立客户端中与 Dot 双向对话。
+
+更多操作见 [iOS 界面与动效](IOS_FRONTEND.md)。
 
 ## 5. 安全注意事项
 

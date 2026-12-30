@@ -34,17 +34,36 @@ struct BridgeControlView: View {
         """
     }
 
+    @State private var removing: SubscriptionInfo?
+    @State private var showOAuth = false
+    @State private var showTemplates = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("bridge.palette") private var palette = BridgePalette.lagoon
+
     var body: some View {
         NavigationStack {
             List {
+                receiver
                 serviceStatusSection
                 if !viewModel.config.companionBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     companionControlSection
                 }
                 subscriptionsSection
-                oauthGuideSection
-                dotPromptTemplatesSection
+                Section("授权与接入") {
+                    DisclosureGroup(isExpanded: $showOAuth) {
+                        oauthGuide
+                    } label: {
+                        Label("MCP OAuth 注册参数", systemImage: "key.fill")
+                    }
+                    DisclosureGroup(isExpanded: $showTemplates) {
+                        templates
+                    } label: {
+                        Label("Dot 指令模板", systemImage: "text.bubble.fill")
+                    }
+                }
             }
+            .listStyle(.insetGrouped)
+            .refreshable { if !viewModel.isRefreshingStatus { await viewModel.refreshStatus() } }
             .navigationTitle("服务与订阅")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -57,62 +76,88 @@ struct BridgeControlView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
+                    .disabled(viewModel.isRefreshingStatus)
+                    .accessibilityLabel("刷新服务状态")
                 }
             }
             .overlay(alignment: .top) {
-                if let note = copiedNote {
-                    Text(note)
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
-                        .clipShape(Capsule())
-                        .shadow(radius: 2)
-                        .padding(.top, 8)
-                }
+                if let note = copiedNote { BridgeToast(text: note) }
+            }
+            .animation(.easeOut(duration: 0.2), value: copiedNote)
+            .task(id: copiedNote) {
+                guard copiedNote != nil else { return }
+                do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                copiedNote = nil
             }
             .task {
-                await viewModel.refreshStatus()
+                if !viewModel.isRefreshingStatus { await viewModel.refreshStatus() }
+            }
+            .alert("取消订阅？", isPresented: Binding(get: { removing != nil },
+                                                   set: { if !$0 { removing = nil } }), presenting: removing) { sub in
+                Button("保留", role: .cancel) {}
+                Button("取消订阅", role: .destructive) {
+                    Task { await viewModel.deleteSubscription(sub) }
+                }
+            } message: { sub in
+                Text("将从 Bridge 删除频道「\(sub.channel)」的订阅 \(sub.id)。")
             }
         }
     }
 
+    private var receiver: some View {
+        let stopped = viewModel.receiverState == .disconnected
+        return Section {
+            VStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(palette.gradient).frame(width: 68, height: 68)
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.system(size: 30, weight: .medium)).foregroundStyle(.white)
+                    Circle().fill(viewModel.receiverState.color)
+                        .frame(width: 18, height: 18).overlay(Circle().stroke(.background, lineWidth: 3))
+                        .offset(x: 24, y: 24)
+                        .animation(reduced ? nil : .easeInOut, value: viewModel.receiverState)
+                }
+                VStack(spacing: 5) {
+                    Text(viewModel.receiverState.displayText).font(.headline)
+                    Text("\(viewModel.config.transportMode.displayName) · \(viewModel.config.channel)")
+                        .foregroundStyle(.secondary).font(.subheadline)
+                }
+                .multilineTextAlignment(.center)
+                Button {
+                    if stopped { viewModel.startReceiver() } else { viewModel.stopReceiver() }
+                } label: {
+                    Label(stopped ? "启动接收器" : "停止接收器", systemImage: stopped ? "play.fill" : "stop.fill")
+                        .font(.subheadline.bold()).padding(.horizontal, 12).padding(.vertical, 4)
+                }
+                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+                .tint(stopped ? palette.tint : Color.red)
+                .disabled(stopped && viewModel.apiKey.isEmpty)
+                if stopped && viewModel.apiKey.isEmpty {
+                    Text("请先在「配置」中填写 API Key").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 10)
+        }
+    }
+
     private var serviceStatusSection: some View {
-        Section("服务运行状态") {
-            statusRow(
-                title: "Bridge 服务 (/health)",
-                subtitle: viewModel.config.bridgeBaseURL,
-                healthy: viewModel.bridgeHealthy
-            )
-            statusRow(
-                title: "OpenAI 兼容连接器 (/health)",
-                subtitle: viewModel.config.connectorBaseURL.isEmpty ? "未配置" : viewModel.config.connectorBaseURL,
-                healthy: viewModel.connectorHealthy
-            )
-            HStack {
-                Text("客户端接收器")
-                Spacer()
-                Text(viewModel.receiverState.displayText)
-                    .font(.caption)
-                    .foregroundColor(viewModel.receiverState.isHealthy ? .green : .secondary)
-            }
-            HStack {
-                Text("消费游标 (consumer_id)")
-                Spacer()
-                Text("\(viewModel.config.consumerId) · #\(viewModel.currentCursor)")
-                    .font(.caption.monospaced())
-                    .foregroundColor(.secondary)
-            }
+        Section("服务状态") {
+            statusRow(title: "Bridge", subtitle: viewModel.config.bridgeBaseURL,
+                      healthy: viewModel.bridgeHealthy)
+            statusRow(title: "OpenAI Connector",
+                      subtitle: viewModel.config.connectorBaseURL.isEmpty ? "未配置" : viewModel.config.connectorBaseURL,
+                      healthy: viewModel.connectorHealthy)
+            LabeledContent("消费游标", value: "\(viewModel.config.consumerId) · #\(viewModel.currentCursor)")
+                .font(.subheadline)
             if let banner = viewModel.lastStatusBanner {
-                Text(banner)
-                    .font(.caption)
-                    .foregroundColor(.orange)
+                Label(banner, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
             }
         }
     }
 
     private var companionControlSection: some View {
-        Section("远程 Bridge 伴侣控制（宿主机）") {
+        Section("桌面伴侣") {
             if let comp = viewModel.companionStatus {
                 HStack {
                     Label("dots-bridge 服务", systemImage: "server.rack")
@@ -176,13 +221,13 @@ struct BridgeControlView: View {
     }
 
     private var subscriptionsSection: some View {
-        Section("Dot MCP Events 订阅状态 (/api/subscriptions)") {
+        Section("Dot 事件订阅") {
             if viewModel.subscriptions.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("当前没有活跃的 Dot 订阅")
+                    Text("尚未获取到 Dot 订阅")
                         .font(.subheadline.weight(.medium))
                         .foregroundColor(.orange)
-                    Text("完成 OAuth 授权后，必须在 ChatGPT Dot 中发送下方「订阅指令」，否则发送消息会返回 409 no_subscription。")
+                    Text("完成 OAuth 授权后，展开下方「Dot 指令模板」，将订阅指令发给 Dot。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -211,9 +256,9 @@ struct BridgeControlView: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
-                    .swipeActions(edge: .trailing) {
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button(role: .destructive) {
-                            Task { await viewModel.deleteSubscription(sub) }
+                            removing = sub
                         } label: {
                             Label("取消订阅", systemImage: "trash")
                         }
@@ -223,8 +268,8 @@ struct BridgeControlView: View {
         }
     }
 
-    private var oauthGuideSection: some View {
-        Section("MCP OAuth 注册参数（ChatGPT Plugins 页面）") {
+    private var oauthGuide: some View {
+        Group {
             copyRow(label: "MCP URL", value: "\(effectivePublicURL)/mcp")
             copyRow(label: "Client ID", value: viewModel.companionStatus?.clientId ?? "dots-bridge")
             copyRow(label: "Client Secret", value: "（留空，不要填 owner_key）", copyable: false)
@@ -238,8 +283,8 @@ struct BridgeControlView: View {
         }
     }
 
-    private var dotPromptTemplatesSection: some View {
-        Section("发送给 Dot 的官方指令模板") {
+    private var templates: some View {
+        Group {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("1. 建立事件订阅指令")
@@ -247,7 +292,7 @@ struct BridgeControlView: View {
                     Spacer()
                     Button("一键复制") {
                         UIPasteboard.general.string = dotSubscribePrompt
-                        showCopied("已复制 Dot 订阅指令")
+                        copiedNote = "已复制 Dot 订阅指令"
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -266,7 +311,7 @@ struct BridgeControlView: View {
                     Spacer()
                     Button("一键复制") {
                         UIPasteboard.general.string = dotPushPrompt
-                        showCopied("已复制 Dot 主动推送指令")
+                        copiedNote = "已复制 Dot 主动推送指令"
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -322,7 +367,7 @@ struct BridgeControlView: View {
             if copyable {
                 Button {
                     UIPasteboard.general.string = value
-                    showCopied("已复制 \(label)")
+                    copiedNote = "已复制 \(label)"
                 } label: {
                     Image(systemName: "doc.on.doc")
                         .font(.caption)
@@ -331,11 +376,4 @@ struct BridgeControlView: View {
         }
     }
 
-    private func showCopied(_ message: String) {
-        copiedNote = message
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if copiedNote == message { copiedNote = nil }
-        }
-    }
 }

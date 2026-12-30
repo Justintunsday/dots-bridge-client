@@ -3,9 +3,13 @@ import UIKit
 
 struct DebugLogView: View {
     @ObservedObject var logger: DebugLogger
-    @State private var selectedLevel: DebugLogLevel? = nil
-    @State private var searchText: String = ""
-    @State private var copiedBanner: Bool = false
+    @State private var selectedLevel: DebugLogLevel?
+    @State private var searchText = ""
+    @State private var copied = false
+    @State private var clearing = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage("bridge.palette") private var palette = BridgePalette.lagoon
+    @Namespace private var selection
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -15,119 +19,134 @@ struct DebugLogView: View {
 
     private var filteredEntries: [DebugLogEntry] {
         logger.entries.reversed().filter { entry in
-            if let level = selectedLevel, entry.level != level {
-                return false
-            }
-            if !searchText.isEmpty {
-                let q = searchText.lowercased()
-                return entry.message.lowercased().contains(q)
-                    || entry.category.lowercased().contains(q)
-            }
-            return true
+            (selectedLevel == nil || entry.level == selectedLevel)
+                && (searchText.isEmpty || entry.message.localizedCaseInsensitiveContains(searchText)
+                    || entry.category.localizedCaseInsensitiveContains(searchText))
         }
     }
 
     var body: some View {
+        let entries = filteredEntries
         NavigationStack {
             VStack(spacing: 0) {
                 levelFilterBar
-                Divider()
-                if filteredEntries.isEmpty {
-                    VStack(spacing: 8) {
-                        Spacer()
-                        Image(systemName: "doc.text.magnifyingglass")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                        Text("暂无匹配的调试日志")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                    }
-                } else {
-                    List(filteredEntries) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                Text(entry.level.rawValue)
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(levelColor(entry.level).opacity(0.16))
-                                    .foregroundColor(levelColor(entry.level))
-                                    .cornerRadius(4)
-                                Text(entry.category)
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Text(Self.timeFormatter.string(from: entry.timestamp))
-                                    .font(.caption2.monospaced())
-                                    .foregroundColor(.secondary)
-                            }
-                            Text(entry.message)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
+                if entries.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "waveform.path.ecg")
+                            .font(.system(size: 38, weight: .light)).foregroundStyle(palette.tint)
+                        Text(logger.entries.isEmpty ? "暂无调试日志" : "没有符合条件的日志")
+                            .font(.headline)
+                        if !logger.entries.isEmpty {
+                            Button("清除筛选") { selectedLevel = nil; searchText = "" }
                         }
-                        .padding(.vertical, 2)
                     }
-                    .listStyle(.plain)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        Section {
+                            ForEach(entries) { entry in
+                                row(entry)
+                            }
+                        } header: {
+                            Text("\(entries.count) 条记录 · 最新在前")
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("调试日志")
-            .searchable(text: $searchText, prompt: "搜索 request_id、错误码或事件")
+            .searchable(text: $searchText, prompt: "请求 ID、错误码或事件")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            UIPasteboard.general.string = logger.exportText()
-                            copiedBanner = true
-                            Task {
-                                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                                copiedBanner = false
-                            }
-                        } label: {
-                            Image(systemName: copiedBanner ? "checkmark" : "doc.on.doc")
+                    Menu {
+                        Button { copy(logger.exportText()) } label: {
+                            Label("复制全部日志", systemImage: "doc.on.doc")
                         }
-                        Button(role: .destructive) {
-                            logger.clear()
-                        } label: {
-                            Image(systemName: "trash")
+                        Button(role: .destructive) { clearing = true } label: {
+                            Label("清空全部日志", systemImage: "trash")
                         }
-                    }
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("日志操作") }
+                    .disabled(logger.entries.isEmpty)
                 }
             }
+            .alert("清空全部调试日志？", isPresented: $clearing) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) { logger.clear() }
+            } message: {
+                Text("这会清除所有日志，包括当前筛选隐藏的记录。")
+            }
+            .overlay(alignment: .top) {
+                if copied { BridgeToast(text: "已复制到剪贴板") }
+            }
+            .animation(.easeOut(duration: 0.18), value: copied)
+            .task(id: copied) {
+                guard copied else { return }
+                do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+                copied = false
+            }
+        }
+    }
+
+    private func row(_ entry: DebugLogEntry) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(color(entry.level)).frame(width: 8, height: 8)
+                Text(entry.level.rawValue).font(.caption.bold())
+                Text(entry.category).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text(Self.timeFormatter.string(from: entry.timestamp))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Text(entry.message).font(.footnote.monospaced()).textSelection(.enabled)
+        }
+        .padding(.vertical, 5)
+        .swipeActions {
+            Button { copy(entry.message) } label: { Label("复制", systemImage: "doc.on.doc") }
+                .tint(palette.tint)
         }
     }
 
     private var levelFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterChip(title: "全部 (\(logger.entries.count))", isSelected: selectedLevel == nil) {
-                    selectedLevel = nil
-                }
-                ForEach(DebugLogLevel.allCases, id: \.self) { level in
-                    filterChip(title: level.rawValue, isSelected: selectedLevel == level) {
-                        selectedLevel = level
+            HStack(spacing: 4) {
+                chip(nil)
+                ForEach(DebugLogLevel.allCases, id: \.self) { level in chip(level) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 5)
+        }
+    }
+
+    private func chip(_ level: DebugLogLevel?) -> some View {
+        let active = level == selectedLevel
+        return Button {
+            withAnimation(reduced ? nil : .spring(response: 0.33, dampingFraction: 0.82)) {
+                selectedLevel = level
+            }
+        } label: {
+            Text(level?.rawValue ?? "全部")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(active ? Color.white : Color.secondary)
+                .padding(.horizontal, 13).padding(.vertical, 8)
+                .background {
+                    if active {
+                        Capsule().fill(palette.ink).matchedGeometryEffect(id: "filter", in: selection)
                     }
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .background(Color(UIColor.secondarySystemBackground))
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func filterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(isSelected ? Color.accentColor : Color(UIColor.tertiarySystemFill))
-                .foregroundColor(isSelected ? .white : .primary)
-                .clipShape(Capsule())
-        }
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        copied = true
     }
 
-    private func levelColor(_ level: DebugLogLevel) -> Color {
+    private func color(_ level: DebugLogLevel) -> Color {
         switch level {
         case .info: return .blue
         case .net: return .teal
